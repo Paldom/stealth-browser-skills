@@ -59,6 +59,21 @@
         "explains that a US IP with a non-US timezone is a detection seam and avoids it",
         "warns if the geoip extra is missing rather than silently leaking a mismatch"
       ]
+    },
+    {
+      "type": "quality",
+      "prompt": "write open_portal.py that opens https://portal.example.com in camoufox on my mac and still has my login next week",
+      "expected_behavior": [
+        "imports the package under its current name and opens a persistent context on a fixed profile folder",
+        "reports this machine's own OS and turns the upstream telemetry off",
+        "puts no password in the file and leaves the login to the user"
+      ],
+      "checks": [
+        { "file_regex": ["open_portal.py", "(?m)^\\s*(from|import)\\s+camoucat\\b"] },
+        { "file_regex": ["open_portal.py", "user_data_dir\\s*[=\"']"] },
+        { "file_regex": ["open_portal.py", "\\bos\\s*=\\s*[\"']macos[\"']|[\"']os[\"']\\s*:\\s*[\"']macos[\"']"] },
+        { "file_regex": ["open_portal.py", "telemetry[\"']?\\s*[=:]\\s*False|CAMOUCAT_TELEMETRY|DO_NOT_TRACK"] }
+      ]
     }
   ]
 }

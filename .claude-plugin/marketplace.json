@@ -8,7 +8,7 @@
     {
       "name": "stealth-browser-skills",
       "source": ".",
-      "description": "Agent Skills for stealthy, human-like browser automation with Playwright and Camoufox \u2014 real-browser agentic browsing that evades bot detection.",
+      "description": "Log in by hand once, then let your coding agent keep working in that same browser session. Two skills for Camoufox (now Camoucat), an open-source Firefox with the Playwright API: install it, and drive it on a profile that stays on your machine.",
       "category": "development"
     }
   ]

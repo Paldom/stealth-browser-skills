@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Local automation-leak canary for a Camoufox (Firefox) browser session.
+"""Local automation-leak canary for a Camoufox (Firefox) browser.
 
-Runs a small set of browser-side checks and prints a machine-readable scorecard.
+Runs a small set of browser-side checks and prints a machine-readable scorecard. Without
+--ws it checks a fresh browser on a throwaway profile, not your logged-in session.
 LOCAL canaries are the authoritative pass/fail; external suites (Sannysoft, CreepJS)
 are optional, non-blocking screenshots for human review — third-party pages change
 and rate-limit, so they never gate the result.
@@ -19,9 +20,12 @@ navigator.languages non-empty; hardwareConcurrency > 0; UA/platform coherent.
 Usage:
   python3 canary.py                         # launch ephemeral Camoufox, run canaries
   python3 canary.py --ws ws://localhost:PORT/PATH   # test a running Camoufox server
-  python3 canary.py --headless true --json          # CI-friendly
+  python3 canary.py --headless true --json          # CI-friendly: stdout is only JSON
   python3 canary.py --external --out ./eval-out      # + screenshot allowlisted suites
   python3 canary.py --self-test                      # scoring logic only, no browser
+
+The launched browser reports this machine's OS unless --os says otherwise. For any other OS,
+Camoufox returns random canvas data by design, and the canvas check then fails.
 
 Exit codes: 0 = all REQUIRED passed (and no WARN under --strict), 1 = failed, 2 = usage/error.
 """
@@ -29,15 +33,16 @@ Exit codes: 0 = all REQUIRED passed (and no WARN under --strict), 1 = failed, 2 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
+import os
+import platform
 import re
 import sys
 
 SOFTWARE_GPU = re.compile(r"swiftshader|llvmpipe|software|basic render|microsoft basic", re.I)
 HEADLESS_UA = re.compile(r"headless", re.I)
-AUTOMATION_KEY = re.compile(
-    r"cdc_|_selenium|__selenium|__webdriver|__driver|_phantom|callphantom|domautomation", re.I
-)
 
 # Allowlisted external test pages (optional, non-blocking). Official deployments only.
 EXTERNAL_SUITES = {
@@ -114,7 +119,7 @@ def score(checks: dict, strict: bool = False) -> tuple[list[dict], bool]:
         checks.get("canvasStable") is True,
         "identical across two draws"
         if checks.get("canvasStable")
-        else "differs → per-call noise injector",
+        else "differs → random canvas data (is --os this machine's own?) or a noise script",
     )
     wt = checks.get("wheelTrusted")
     if wt is True or wt is False:
@@ -157,6 +162,11 @@ def score(checks: dict, strict: bool = False) -> tuple[list[dict], bool]:
     return results, ok
 
 
+def host_os() -> str:
+    """This machine's OS under the name Camoufox uses."""
+    return {"Darwin": "macos", "Windows": "windows"}.get(platform.system(), "linux")
+
+
 def run_browser(args) -> dict:
     from playwright.sync_api import sync_playwright
 
@@ -170,10 +180,16 @@ def run_browser(args) -> dict:
             finally:
                 page.close()  # leave the server and its sessions intact
     else:
-        from camoufox.sync_api import Camoufox
+        from camoucat.sync_api import Camoucat
+        from launch import browser_fetched
+
+        if not browser_fetched():
+            raise RuntimeError("browser not downloaded — run camoufox-setup")
 
         headless = {"false": False, "true": True, "virtual": "virtual"}[args.headless]
-        with Camoufox(headless=headless, humanize=True) as browser:
+        # Reporting to the browser's authors stays off unless the user asked for it.
+        os.environ.setdefault("CAMOUCAT_TELEMETRY", "0")
+        with Camoucat(headless=headless, humanize=True, os=args.os_name) as browser:
             page = browser.new_page()
             checks = _probe(page, args)
     return checks
@@ -192,15 +208,13 @@ def _probe(page, args) -> dict:
     except Exception:
         checks["wheelTrusted"] = "unmeasured"
     if args.external:
-        import os
-
         out = os.path.abspath(args.out or "./eval-out")
         os.makedirs(out, exist_ok=True)
         for name, url in EXTERNAL_SUITES.items():
             try:
                 page.goto(url, wait_until="networkidle", timeout=30000)
                 page.screenshot(path=os.path.join(out, f"{name}.png"), full_page=True)
-                print(f"EXTERNAL {name}: screenshot saved (review manually)")
+                print(f"EXTERNAL {name}: screenshot saved (review manually)", file=sys.stderr)
             except Exception as exc:
                 print(f"EXTERNAL {name}: skipped ({exc})", file=sys.stderr)
     return checks
@@ -254,8 +268,25 @@ def self_test() -> int:
     _, ok6 = score(unmeasured, strict=True)
     assert not ok6
 
+    assert host_os() in ("windows", "macos", "linux")
+
+    # --json: stdout is one JSON document, whatever else is printed.
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        report(res, True, clean, as_json=True)
+    assert json.loads(out.getvalue())["ok"] is True
+
     print("self-test: ok")
     return 0
+
+
+def report(results: list[dict], ok: bool, checks: dict, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps({"results": results, "ok": ok, "raw": checks}, indent=2, default=str))
+    else:
+        for r in results:
+            print(f"[{r['status']:4}] {r['level']:8} {r['check']} — {r['detail']}")
+    print(f"RESULT: {'ok' if ok else 'fail'}", file=sys.stderr if as_json else sys.stdout)
 
 
 def main() -> int:
@@ -266,6 +297,13 @@ def main() -> int:
         "--ws", help="connect to a running Camoufox server ws endpoint instead of launching"
     )
     ap.add_argument("--headless", choices=["false", "true", "virtual"], default="false")
+    ap.add_argument(
+        "--os",
+        dest="os_name",
+        choices=["windows", "macos", "linux"],
+        default=host_os(),
+        help="OS the browser reports (default: this machine's)",
+    )
     ap.add_argument("--strict", action="store_true", help="advisory WARNs also fail the run")
     ap.add_argument(
         "--external", action="store_true", help="also screenshot allowlisted external suites"
@@ -282,16 +320,11 @@ def main() -> int:
         checks = run_browser(args)
     except Exception as exc:
         print(f"EVAL-ERROR: {exc}", file=sys.stderr)
-        print("RESULT: error")
+        print("RESULT: error", file=sys.stderr if args.json else sys.stdout)
         return 2
 
     results, ok = score(checks, strict=args.strict)
-    if args.json:
-        print(json.dumps({"results": results, "ok": ok, "raw": checks}, indent=2, default=str))
-    else:
-        for r in results:
-            print(f"[{r['status']:4}] {r['level']:8} {r['check']} — {r['detail']}")
-    print(f"RESULT: {'ok' if ok else 'fail'}")
+    report(results, ok, checks, as_json=args.json)
     return 0 if ok else 1
 
 

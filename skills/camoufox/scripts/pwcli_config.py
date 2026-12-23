@@ -1,29 +1,33 @@
 #!/usr/bin/env python3
-"""Generate a playwright-cli config that LAUNCHES Camoufox with stealth intact.
+"""Generate a playwright-cli config that LAUNCHES Camoufox.
 
 playwright-cli cannot *attach* to a Camoufox server (a Playwright server hands each
 client a context-less browser and `attach` refuses to create a context). But it CAN
-*launch* the Camoufox binary directly: Camoufox's `launch_options()` returns exactly
-Playwright Firefox launch options — executable path, args, env (the fingerprint), and
-Firefox prefs — which go straight into playwright-cli's `browser.launchOptions`.
+*launch* the Camoufox binary directly: `launch_options()` returns exactly Playwright
+Firefox launch options — executable path, args, env (the identity), and Firefox prefs —
+which go straight into playwright-cli's `browser.launchOptions`.
 
 Then:  playwright-cli open <url> --browser firefox --config <this file>
 
-Verified live: `navigator.webdriver` is false and Camoufox's spoofed fingerprint
-(e.g. a Windows UA on a Mac) survives. Baked in (carry over): `--os`, `--geoip`,
-`--proxy` — they land in the launch env. LOST vs the Python wrapper: the runtime
-cursor-humanization (`page.mouse` interpolation is applied by the wrapper, not by
-playwright-cli) and `persistent_context` (launchOptions can't express a
-user-data-dir, so every run is a fresh profile — use playwright-cli's
-`--profile`/`--persistent`, or the Python wrapper, for durable logins).
+Baked in (carry over): `--os`, `--geoip`, `--proxy`. LOST vs the Python wrapper:
+`humanize` (it runs in the Python process that drives the page) and a persistent profile
+with a pinned identity. For logins use the Python wrapper.
 
-IMPORTANT: the generated config pins ONE fingerprint. Regenerate it every run and
-gitignore it — a frozen, reused fingerprint is *more* detectable than baseline.
+playwright-cli bundles its own Playwright, which must be below 1.63 for this browser:
+0.1.17 is the newest that fits.
+
+What this file keeps out of the config: `launch_options()` returns a copy of the whole
+process environment, so without a filter every API key exported in your shell would be
+written to disk. Only the variables a browser needs are passed on. A proxy that needs a
+login is refused, because its password would have to be stored here too.
+
+The generated config pins ONE identity. Regenerate it every run. Its folder ignores itself
+in git when this script created it.
 
 Usage:
-  python3 pwcli_config.py --out .playwright/cli.config.json [--os windows] [--geoip] [--proxy http://host:port] [--headless]
-  playwright-cli open https://example.com --browser firefox --config .playwright/cli.config.json
-  python3 pwcli_config.py --self-test        # conversion logic only, no Camoufox
+  python3 pwcli_config.py --out .camoufox/pwcli.json [--os macos] [--geoip] [--proxy http://host:port] [--headless]
+  playwright-cli open https://example.com --browser firefox --config .camoufox/pwcli.json
+  python3 pwcli_config.py --self-test        # conversion and guards only, no Camoufox
 
 Exit codes: 0 ok, 1 could not build the config, 2 usage.
 """
@@ -34,8 +38,12 @@ import argparse
 import json
 import os
 import sys
+import tempfile
+from urllib.parse import urlsplit
 
-# Camoufox returns snake_case; Playwright launchOptions are camelCase.
+DEFAULT_OUT = ".camoufox/pwcli.json"
+
+# launch_options() returns snake_case; Playwright launchOptions are camelCase.
 SNAKE2CAMEL = {
     "executable_path": "executablePath",
     "firefox_user_prefs": "firefoxUserPrefs",
@@ -56,10 +64,40 @@ ALLOW = {
     "timeout",
     "downloadsPath",
 }
+# What a browser process needs from the environment, on Linux, macOS and Windows. A list of
+# what to keep, never of what to drop: a secret can have any name.
+ENV_KEEP = {
+    "APPDATA",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "DISPLAY",
+    "HOME",
+    "LANG",
+    "LOCALAPPDATA",
+    "LOGNAME",
+    "PATH",
+    "PROGRAMDATA",
+    "SYSTEMROOT",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "USER",
+    "USERPROFILE",
+    "WAYLAND_DISPLAY",
+    "WINDIR",
+    "XAUTHORITY",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_RUNTIME_DIR",
+}
+
+
+def browser_env(environ) -> dict[str, str]:
+    return {k: v for k, v in environ.items() if k.upper() in ENV_KEEP or k.startswith("LC_")}
 
 
 def to_launch_options(raw: dict) -> tuple[dict, list[str]]:
-    """Convert Camoufox launch_options() to a playwright-cli launchOptions dict.
+    """Convert launch_options() to a playwright-cli launchOptions dict.
 
     Returns (launchOptions, dropped_keys)."""
     camel = {SNAKE2CAMEL.get(k, k): v for k, v in raw.items()}
@@ -68,29 +106,94 @@ def to_launch_options(raw: dict) -> tuple[dict, list[str]]:
     return kept, dropped
 
 
-def camoufox_launch_options(**kw) -> dict:
+def proxy_problem(server: str) -> str | None:
+    """Never quotes the value: it may hold the password."""
+    parts = urlsplit(server if "://" in server else f"http://{server}")
+    if parts.username is not None or parts.password is not None:
+        return (
+            "--proxy holds a login. Leave it out of the command: use the Python API for a proxy "
+            "that needs one, and read the password from the environment there"
+        )
+    return None
+
+
+def out_problem(out: str) -> str | None:
+    """Refuse to replace a file this script did not write, such as a project's own config."""
+    if not os.path.lexists(out):
+        return None
     try:
-        from camoufox import launch_options
-    except Exception:
-        from camoufox.utils import launch_options
-    return launch_options(**kw)
+        with open(out, encoding="utf-8") as fh:
+            ours = "CAMOU_CONFIG" in fh.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        return f"cannot read {out} ({exc})"
+    return (
+        None if ours else f"{out} exists and was not generated by this script; pick another --out"
+    )
+
+
+def write_config(out: str, cfg: dict) -> None:
+    folder = os.path.dirname(out)
+    if not os.path.isdir(folder):
+        os.makedirs(folder, mode=0o700)
+        with open(os.path.join(folder, ".gitignore"), "w", encoding="utf-8") as fh:
+            fh.write("*\n")
+    fd, tmp = tempfile.mkstemp(dir=folder)  # mkstemp creates it with mode 0600
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(cfg, fh, indent=2, default=str)
+        os.replace(tmp, out)
+    except BaseException:
+        os.unlink(tmp)
+        raise
 
 
 def self_test() -> int:
     raw = {
-        "executable_path": "/x/camoufox",
+        "executable_path": "/x/camoucat",
         "args": ["-foo"],
-        "env": {"CAMOU_CONFIG": "{}"},
+        "env": {"CAMOU_CONFIG_1": "{}"},
         "firefox_user_prefs": {"a": 1},
         "headless": True,
         "some_internal_only": 42,
     }
     lo, dropped = to_launch_options(raw)
-    assert lo["executablePath"] == "/x/camoufox"
+    assert lo["executablePath"] == "/x/camoucat"
     assert lo["firefoxUserPrefs"] == {"a": 1}
     assert "env" in lo and "args" in lo and lo["headless"] is True
     assert "some_internal_only" not in lo and "some_internal_only" in dropped
     assert "executable_path" not in lo  # snake dropped in favour of camel
+
+    env = browser_env(
+        {
+            "PATH": "/bin",
+            "LC_ALL": "C",
+            "SystemRoot": "C:",
+            "OPENAI_API_KEY": "s",
+            "PGPASSWORD": "s",
+        }
+    )
+    assert env == {"PATH": "/bin", "LC_ALL": "C", "SystemRoot": "C:"}
+
+    assert proxy_problem("http://host:1") is None and proxy_problem("host:1") is None
+    for bad in ("http://bob:hunter2@host:1", "bob:hunter2@host:1", "socks5://bob@host:1"):
+        assert "hunter2" not in (proxy_problem(bad) or "hunter2"), bad
+
+    with tempfile.TemporaryDirectory(prefix="pwcli tést ") as tmp:
+        out = os.path.join(tmp, "new dir", "cfg.json")
+        assert out_problem(out) is None
+        write_config(out, {"browser": {"launchOptions": lo}})
+        assert out_problem(out) is None  # our own file may be replaced
+        write_config(out, {"browser": {"launchOptions": lo}})
+        with open(os.path.join(tmp, "new dir", ".gitignore"), encoding="utf-8") as fh:
+            assert fh.read() == "*\n"
+        if os.name != "nt":
+            assert os.stat(out).st_mode & 0o777 == 0o600
+        theirs = os.path.join(tmp, "theirs.json")
+        with open(theirs, "w", encoding="utf-8") as fh:
+            fh.write('{"browser": {}}')
+        assert "not generated" in (out_problem(theirs) or "")
+        write_config(os.path.join(tmp, "mine.json"), {})
+        assert not os.path.exists(os.path.join(tmp, ".gitignore"))  # not our folder
     print("self-test: ok")
     return 0
 
@@ -99,46 +202,49 @@ def main() -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
+    ap.add_argument("--out", default=DEFAULT_OUT, help=f"config path (default: {DEFAULT_OUT})")
     ap.add_argument(
-        "--out",
-        default=".playwright/cli.config.json",
-        help="config path (default: .playwright/cli.config.json)",
+        "--os",
+        dest="os_name",
+        choices=["windows", "macos", "linux"],
+        help="OS the browser reports; use this machine's own",
     )
-    ap.add_argument("--os", dest="os_name", help="fingerprint OS (match the real host)")
     ap.add_argument(
         "--geoip", action="store_true", help="bake geoip locale/timezone into the launch env"
     )
-    ap.add_argument("--proxy", help="proxy server url, e.g. http://host:port")
-    ap.add_argument(
-        "--headless", action="store_true", help="headless (more detectable; default headful)"
-    )
-    ap.add_argument(
-        "--humanize",
-        type=float,
-        metavar="SECONDS",
-        help="bake the humanize value into the launch env (note: the wrapper's runtime cursor interpolation is NOT applied under playwright-cli)",
-    )
-    ap.add_argument("--self-test", action="store_true", help="test conversion logic, no Camoufox")
+    ap.add_argument("--proxy", help="proxy server without a login, e.g. http://host:port")
+    ap.add_argument("--headless", action="store_true", help="headless (default: headful)")
+    ap.add_argument("--self-test", action="store_true", help="test conversion and guards only")
     args = ap.parse_args()
 
     if args.self_test:
         return self_test()
 
-    kw: dict = {"headless": args.headless}
+    out = os.path.abspath(args.out)
+    problem = (proxy_problem(args.proxy) if args.proxy else None) or out_problem(out)
+    if problem:
+        print(f"ERROR: {problem}", file=sys.stderr)
+        print("RESULT: fail")
+        return 1
+
+    kw: dict = {"headless": args.headless, "env": browser_env(os.environ)}
     if args.os_name:
         kw["os"] = args.os_name
     if args.geoip:
         kw["geoip"] = True
-    if args.humanize is not None:
-        kw["humanize"] = args.humanize
     if args.proxy:
         kw["proxy"] = {"server": args.proxy}
 
     try:
-        raw = camoufox_launch_options(**kw)
+        from camoucat import launch_options
+        from launch import browser_fetched
+
+        if not browser_fetched():
+            raise RuntimeError("browser not downloaded")
+        raw = launch_options(**kw)
     except Exception as exc:
         print(
-            f"ERROR: could not compute Camoufox launch options ({exc}) — run camoufox-setup",
+            f"ERROR: could not compute the launch options ({exc}) — run camoufox-setup",
             file=sys.stderr,
         )
         print("RESULT: fail")
@@ -147,30 +253,20 @@ def main() -> int:
     lo, dropped = to_launch_options(raw)
     if not lo.get("executablePath"):
         print(
-            "ERROR: no executablePath from Camoufox — is the browser fetched? (camoufox fetch)",
+            "ERROR: no executablePath — is the browser downloaded? (camoufox-setup)",
             file=sys.stderr,
         )
         print("RESULT: fail")
         return 1
 
-    cfg = {"browser": {"browserName": "firefox", "launchOptions": lo}}
-    out = os.path.abspath(args.out)
-    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
-    with open(out, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=2, default=str)
+    write_config(out, {"browser": {"browserName": "firefox", "launchOptions": lo}})
 
     print(f"STATUS config: {out}")
     print(f"STATUS executablePath: {lo['executablePath']}")
     if dropped:
         print(f"STATUS dropped (Camoufox-only, already baked into env): {dropped}")
-    print(
-        "NOTE: this config PINS ONE fingerprint — regenerate it every run and gitignore "
-        "it, or sessions become correlatable (a frozen fingerprint is MORE detectable)."
-    )
-    print(
-        f"STATUS next: playwright-cli open <url> --browser firefox --config {out}   "
-        "(Linux: prefix with `xvfb-run -a` and keep headless off)"
-    )
+    print("NOTE: this config pins one identity. Regenerate it every run and never commit it.")
+    print(f"STATUS next: playwright-cli open <url> --browser firefox --config {out}")
     print("RESULT: ok")
     return 0
 

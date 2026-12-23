@@ -26,10 +26,15 @@ and compatibility testing, and authorized security research.
 ## Notes
 
 - **Stealth ≠ permission.** Looking human to a detector does not make an
-  unauthorized action authorized. The detection-eval skill measures leaks; it is
-  not a license to bypass a specific site's protection.
+  unauthorized action authorized. The canary in the `camoufox` skill checks your own
+  browser; it is not a license to bypass a specific site's protection.
+- **A block is an answer.** The skills stop at a CAPTCHA, a challenge or a block page and
+  hand over to you. They do not solve it or try again.
 - **Session state is sensitive.** Persistent profiles and server endpoints hold
   live cookies and logins — treat them as credentials (restrictive permissions, not
   shared directories, never committed, never exposed on the network).
+- **Upstream telemetry.** The browser reports to its authors by default how often anti-bot
+  services let it through. The scripts here turn that off; see the
+  [toolchain reference](../skills/camoufox-setup/references/toolchain.md#telemetry).
 - **You are responsible for how you use these skills.** The maintainers provide
   them for lawful, authorized use only.

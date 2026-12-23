@@ -4,7 +4,7 @@
   "groupings": [
     {
       "title": "Stealth browsing with Camoufox",
-      "description": "Install and drive a human-like Camoufox anti-detect browser through Playwright — persistent logins, pinned identity, and built-in detection verification.",
+      "description": "Log in by hand once, then let your coding agent keep working in that same browser session. Install Camoufox, an open-source Firefox with the Playwright API, keep one profile per account, and check the browser before each task.",
       "skills": ["camoufox", "camoufox-setup"]
     }
   ]

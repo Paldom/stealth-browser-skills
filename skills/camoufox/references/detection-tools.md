@@ -1,7 +1,7 @@
 # Detection & fingerprint test tools
 
-Verified reachable/behavior as of 2026-07. Local canaries are the authoritative
-gate; the sites below are optional evidence for human review.
+Links checked in December 2026. The local canary is the gate; the sites below are
+optional evidence for human review.
 
 **Contents:** [Local canary signals](#local-canary-signals) ·
 [Self-serve endpoints](#self-serve-endpoints) ·
@@ -21,8 +21,8 @@ Tuned for Firefox/Camoufox.
 - User-agent contains no `Headless`.
 - Canvas hash **identical across two draws** — a per-call noise injector differs
   (and over-uniform/blank is the opposite "too clean" tell).
-- Wheel input is `isTrusted` — real driver input is trusted; JS `scrollTo`/
-  `scrollBy` produces untrusted `scroll` events with no `wheel`.
+- Wheel input is `isTrusted` — driver input is trusted; an event dispatched from page
+  script is not.
 
 **Advisory (softer signals):**
 
@@ -37,10 +37,11 @@ Tuned for Firefox/Camoufox.
 | Canary failure | Likely cause | Fix |
 | --- | --- | --- |
 | `navigator.webdriver` true / automation globals | not launched through Camoufox | launch via the `camoufox` skill (Camoufox patches `webdriver` to false) |
-| canvas hash unstable | a per-call canvas-noise injector is active | remove stacked JS anti-fingerprint patches; let Camoufox handle canvas |
-| UA has "Headless" / software WebGL | running headless | switch to `headless=False` or `"virtual"` (Xvfb) |
-| UA/platform incoherent | spoofed OS mismatch | set `os` to the real host; align `geoip`/`locale` to the proxy |
-| wheel input not trusted | scrolling via JS `scrollTo`/`scrollBy` | drive scroll with `page.mouse.wheel(...)` |
+| canvas hash unstable | the browser claims another OS or GPU than this machine's, so Camoufox returns random canvas data; or an extra JS anti-fingerprint patch | set `os` to this machine's OS and name no GPU; remove stacked patches |
+| software WebGL | no working GPU driver, as on most servers, or a virtual display | expected there; on a desktop check the graphics driver |
+| UA has "Headless" | not this browser, or an old build | re-run the camoufox-setup check |
+| UA/platform incoherent | `os` is not this machine's, or a value was set by hand | set `os` to the real host; remove the manual value |
+| wheel input not trusted | the event came from page script | drive scroll with `page.mouse.wheel(...)` |
 
 Local canaries are necessary, not sufficient: passing them means no obvious static
 tell, but live commercial walls (Cloudflare, DataDome, Akamai, Kasada, HUMAN) also
@@ -56,9 +57,9 @@ result; the rest are visual only (screenshot for human review).
 | Tool | URL | Reads as |
 | --- | --- | --- |
 | Sannysoft / Intoli | `https://bot.sannysoft.com` | visual green/red table |
-| CreepJS | `https://abrahamjuliot.github.io/creepjs` | visual trust % + lie list — **official GitHub Pages ONLY; other domains are honeypots** |
+| CreepJS | `https://abrahamjuliot.github.io/creepjs` | visual trust % + lie list — **official GitHub Pages ONLY; its author warns that other domains are honeypots** |
 | BrowserScan bot detection | `https://www.browserscan.net/bot-detection` | visual verdict (Webdriver/UA/CDP/Navigator) |
-| Brotector | `https://kaliiiiiiiiii.github.io/brotector/` | **machine-readable** ("copy as JSON" of detections) |
+| Brotector | `https://ttlns.github.io/brotector/` | **machine-readable** ("copy as JSON" of detections); archived in 2024 |
 | Rebrowser bot-detector | `https://bot-detector.rebrowser.net/` | **machine-readable** (`#detections-json`; needs trigger calls) |
 | bot.incolumitas | `https://bot.incolumitas.com/` | **machine-readable** `behavioralClassificationScore` 0→1 (needs interaction/time) |
 | Fingerprint playground | `https://demo.fingerprint.com/playground` | bot signal JSON in the DOM |
@@ -76,7 +77,7 @@ challenge/block. Test against a site that *uses* the vendor, not the vendor's
 homepage, and only where you are authorized:
 
 - **Cloudflare** Bot Management + Turnstile (JA3/JA4, HTTP/2, CDP; Precursor adds
-  session-long behavioral scoring) — challenge page / `cf_clearance`, `__cf_bm`, 403.
+  session-long scoring) — challenge page / `cf_clearance`, `__cf_bm`, 403.
 - **DataDome** (TLS-first per-request ML) — challenge / `datadome` cookie / 403.
 - **Akamai** Bot Manager — `_abck`/`bm_sz` cookies, sensor challenge.
 - **Kasada** — `x-kpsdk-*` headers, 429.
@@ -84,11 +85,8 @@ homepage, and only where you are authorized:
 
 ## Behavioral note
 
-Static passes don't cover behavior. Session-level cross-modal consistency (mouse,
-typing, scroll, dwell) is what continuous monitors score, and **naive
-randomization is itself a signature**. Any specific px/s or millisecond figures are
-directional heuristics — tune with a calibration knob, don't hardcode as
-thresholds.
+Static passes don't cover behavior over a whole visit. `humanize=True` times mouse,
+keyboard and scroll input itself; randomness added on top is a pattern of its own.
 
 ## Authorized use
 

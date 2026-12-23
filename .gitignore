@@ -245,6 +245,11 @@ Thumbs.db
 
 # playwright-cli generated config (pins a fingerprint — never commit)
 .playwright/
+.camoufox/
+
+# Browser profiles: live logins
+.camoufox-profile/
+accounts/
 *.cli.config.json
 
 # playwright-cli session snapshots

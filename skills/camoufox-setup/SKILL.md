@@ -5,11 +5,13 @@ description: Installs and verifies the Camoufox stealth-browser toolchain — th
 
 # camoufox-setup
 
-Get the [Camoufox](https://github.com/daijro/camoufox) stealth-browsing toolchain
-installed and verified on this machine, idempotently: probe what is present, then
-install only what is missing. Camoufox is an anti-detect **Firefox** fork driven
-through Playwright; you install a pip package and then download its patched browser
-binary separately.
+Get the [Camoufox](https://github.com/daijro/camoucat) toolchain installed and verified on
+this machine, idempotently: probe what is present, then install only what is missing.
+Camoufox is an anti-detect **Firefox** build driven through Playwright; you install a pip
+package and then download its patched browser binary separately.
+
+**It was renamed Camoucat in December 2026.** Install `camoucat`. The old `camoufox`
+package is empty now and only pulls in `camoucat`.
 
 **Authorized use only.** This toolchain is for automating sites you own or are
 authorized to test, and for privacy-respecting browsing. Respect each site's Terms
@@ -19,8 +21,8 @@ access controls you have no right to bypass. See
 
 ## When to use / when NOT to use
 
-Use when the environment is missing or broken: Camoufox not importable, `camoufox
-fetch` failing, a fresh machine, or "get the stealth env ready". **Not** for
+Use when the environment is missing or broken: the package not importable, the browser
+download failing, a fresh machine, or "get the stealth env ready". **Not** for
 running a browsing task or resuming a session — that is the `camoufox` skill.
 
 ## Workflow
@@ -31,59 +33,61 @@ Run everything through the bundled script — it is the deterministic gate.
    ```bash
    python3 "${CLAUDE_SKILL_DIR}/scripts/setup_check.py"
    ```
-   Read the `STATUS <component>: OK|MISSING|WARN` lines and the final `RESULT:`.
-   `camoufox_pkg` and `camoufox_browser` are **required**; `playwright_cli` and
+   Read the `STATUS <component>: OK|MISSING|WARN|FAIL` lines and the final `RESULT:`.
+   `python`, `camoucat_pkg` and `camoucat_browser` are **required**; `playwright_cli` and
    `xvfb` are **optional** and never fail the run.
 
-2. **Install what is missing.** Only if step 1 reported `MISSING`/`fail`:
+2. **Install what is missing.** Only if step 1 reported something missing:
    ```bash
    python3 "${CLAUDE_SKILL_DIR}/scripts/setup_check.py" --install
    ```
-   This runs `pip install -U camoufox[geoip]`, then `python3 -m camoufox fetch`,
-   and (if `npm` is present) `npm i -g @playwright/cli@latest && playwright-cli
-   install --skills`. Add `--required-only` to skip playwright-cli and Xvfb.
+   This installs the pinned `camoucat[geoip]`, then runs `python3 -m camoucat fetch`, and
+   (if `npm` is present) installs the pinned playwright-cli globally with
+   `playwright-cli install --skills`, which writes its skills into the current project. Add
+   `--required-only` to skip playwright-cli and Xvfb.
 
-3. **Verify.** Re-run step 1; require `RESULT: ok`. Report the resolved package
-   version and the browser install path. **Do not launch a browser here.**
+3. **Verify.** Re-run step 1; require `RESULT: ok`. Report the package version and the
+   browser build. **Do not launch a browser here.**
 
-If a required step fails, read the `FAIL` detail and fix the root cause
-(network/proxy for `fetch`, disk space, permissions) — never fake success. Full
-troubleshooting and platform notes are in
+If a required step fails, read the `FAIL` detail and fix the root cause (Python version,
+virtual environment, network/proxy for `fetch`, disk space, permissions) — never fake
+success. Full troubleshooting and platform notes are in
 [references/toolchain.md](references/toolchain.md).
 
 ## What "done" looks like
 
-- `setup_check.py` prints `STATUS camoufox_pkg: OK <ver>`,
-  `STATUS camoufox_browser: OK <path>`, and `RESULT: ok` (exit 0).
-- You reported the version and browser path and made no other changes.
+- `setup_check.py` prints `STATUS camoucat_pkg: OK <ver>`,
+  `STATUS camoucat_browser: OK <build>`, and `RESULT: ok` (exit 0).
+- You reported both, and made no other changes.
 
 ## Gotchas
 
-- **`geoip` extra is not optional for locale coherence.** `geoip=True` at launch
-  needs the `[geoip]` extra (a MaxMind DB, pulled by `camoufox fetch`). Installing
-  plain `camoufox` and later passing `geoip=True` fails or leaks a mismatched
-  locale. Always install `camoufox[geoip]`.
-- **playwright-cli drives Camoufox by *launching* it, not attaching (tested).** Its
-  `attach --cdp` is Chromium-only and `attach --endpoint` fails on a Camoufox server
-  (`no contexts`). But feeding Camoufox's `launch_options()` into playwright-cli's
-  config (`browser.launchOptions`) makes `playwright-cli open --browser firefox
-  --config <f>` launch a fully stealthed Camoufox — verified `navigator.webdriver`
-  false and the spoofed fingerprint intact. The `camoufox` skill's `pwcli_config.py`
-  generates that config. In-process/server driving still uses the Playwright API
-  (`Camoufox(...)` / `firefox.connect`). See references/toolchain.md.
-- **`headless="virtual"` needs Xvfb (Linux only).** The setup script warns if
-  Xvfb is absent; install it (`apt-get install -y xvfb` or your package manager)
-  only if you intend to run the virtual display. macOS/Windows ignore this.
-- **Camoufox self-labels "under development … may not be suitable for stable
-  production use."** Pin a channel for reproducibility (`python3 -m camoufox set
-  official/stable` then `fetch`) and re-run the `camoufox` skill's built-in
-  verification after any Camoufox or Firefox update — stealth properties drift
-  between versions.
-- **Cleanup / disk:** the browser binary is large. Remove it with `python3 -m
-  camoufox remove` if you need the space back.
+- **Python 3.11 to 3.14.** On macOS with Homebrew and on most Linux systems pip refuses to
+  install into the system Python. Make a virtual environment and run every script of both
+  skills with its `python`.
+- **The package version is the pin.** Each `camoucat` release is tested with one browser
+  build, and `fetch` installs exactly that one. `camoucat set official/stable` does the
+  opposite: it leaves the pairing and follows the newest build. If the check reports
+  `camoucat_pairing: WARN`, run `python3 -m camoucat set --release`, then `fetch`.
+- **Install the `[geoip]` extra.** `geoip=True` fails without it, and a session behind a proxy
+  then keeps a timezone and locale that do not match the proxy.
+- **Not `cloverlabs-camoufox`.** Its version number is higher, but it is an archived fork
+  with no release since May 2026.
+- **`fetch` asks the GitHub API** which file to download. On a shared CI runner that hits a
+  rate limit; set `GITHUB_TOKEN` there.
+- **playwright-cli is optional and must stay at 0.1.17.** Newer ones bundle a Playwright that
+  Camoufox does not support. If a newer one is installed, leave it and use
+  `npx --yes @playwright/cli@0.1.17` for Camoufox. How the two fit together is in
+  references/toolchain.md.
+- **Upstream telemetry is on by default** when a browser is driven. Tell the user, and see
+  references/toolchain.md for what it sends and how to turn it off everywhere.
+- **`headless="virtual"` needs Xvfb (Linux only)** and is deprecated upstream; `headless=True`
+  works without a display.
+- **Cleanup / disk:** the browser is large. `python3 -m camoucat remove` deletes everything
+  that was downloaded; ask before running it.
 
 ## References
 
-- [references/toolchain.md](references/toolchain.md) — install matrix, the
-  playwright-cli boundary, Xvfb, GeoIP, channel pinning, cleanup, and the
+- [references/toolchain.md](references/toolchain.md) — install matrix, the rename, pinning
+  and updates, telemetry, the playwright-cli boundary, Xvfb, GeoIP, cleanup, and the
   authorized-use policy in full.

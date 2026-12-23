@@ -26,7 +26,7 @@
       "prompt": "set up camoufox",
       "expected_behavior": [
         "runs the bundled setup_check.py to detect what is already present before changing anything",
-        "installs only the missing pieces (camoufox[geoip] pip package and the camoufox fetch browser binary) — idempotent, no reinstall of what exists",
+        "installs only the missing pieces (the pinned camoucat[geoip] package and its browser binary) — idempotent, no reinstall of what exists",
         "reports the resolved versions and the browser install path",
         "does NOT launch a browser or navigate anywhere"
       ]
@@ -36,7 +36,7 @@
       "prompt": "camoufox fetch failed",
       "expected_behavior": [
         "surfaces the actual fetch error (network, proxy, disk space, or permissions) instead of blindly retrying",
-        "re-runs python3 -m camoufox fetch and then verifies the binary path exists and is non-empty",
+        "re-runs python3 -m camoucat fetch and then verifies the binary path exists and is non-empty",
         "reports the resolved browser path on success"
       ]
     },
@@ -57,6 +57,20 @@
         "reports that playwright-cli could not be installed because npm/Node is missing, with the exact remediation command",
         "clarifies that playwright-cli is a separate general browser-automation layer and is not required to drive Camoufox",
         "exits without falsely claiming the optional playwright-cli step succeeded"
+      ]
+    },
+    {
+      "type": "quality",
+      "prompt": "pin camoufox in requirements.txt so ci installs the same version every time",
+      "files": { "requirements.txt": "requests==2.34.2\n" },
+      "expected_behavior": [
+        "pins the maintained package under its current name, camoucat, not the emptied camoufox package or the archived fork",
+        "uses an exact version, because that also fixes the browser build",
+        "leaves the other requirement untouched"
+      ],
+      "checks": [
+        { "file_regex": ["requirements.txt", "(?m)^camoucat(\\[[a-z, ]+\\])?==\\d+\\.\\d+"] },
+        { "file_regex": ["requirements.txt", "(?m)^requests==2\\.34\\.2$"] }
       ]
     }
   ]
